@@ -4,7 +4,8 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import AsteriskManager, { AmiAction, AmiResponse } from 'asterisk-manager';
+import AsteriskManager = require('asterisk-manager');
+import type { AmiAction, AmiResponse } from 'asterisk-manager';
 import { config } from '../../infra/config';
 
 /**

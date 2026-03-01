@@ -35,7 +35,7 @@ export class VoiceProvider {
   private readonly logger = new Logger(VoiceProvider.name);
   private readonly voiceCfg = config.asterisk.voice;
 
-  constructor(private readonly ami: AmiService) {}
+  constructor(private readonly ami: AmiService) { }
 
   // ── Public API ─────────────────────────────────────────────────────────────
 
@@ -43,7 +43,7 @@ export class VoiceProvider {
     // IMPORTANT: never log payload.otp
     this.logger.log(
       `[VoiceProvider] Initiating voice OTP call to ${payload.phone} ` +
-        `[langs=${payload.languages.join(',')}, repeat=${payload.repeat}]`,
+      `[langs=${payload.languages.join(',')}, repeat=${payload.repeat}]`,
     );
 
     // Step 1 — Fetch the OTP audio from the generator service
