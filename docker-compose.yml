@@ -1,0 +1,58 @@
+version: '3.8'
+
+services:
+  siymo-otp-service:
+    image: registry.inadullaev.com/siymo-otp-service:latest
+    container_name: siymo-otp-service
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - REDIS_URL=redis://redis:6379
+      - OTP_AUDIO_BASE_URL=http://otp-audio:3001
+      - ASTERISK_HOST=host.docker.internal
+      - OTP_HMAC_SECRET=replace-with-a-strong-random-secret
+      - OTP_LANGUAGES=uz,ru,en
+      - ASTERISK_AMI_PORT=5038
+      - ASTERISK_AMI_USER=admin
+      - ASTERISK_AMI_PASSWORD=admin
+      - ASTERISK_SMS_ACTION=dongle
+      - ASTERISK_DONGLE_DEVICE=dongle0
+      - ASTERISK_VOICE_CHANNEL_PREFIX=mobile/phone0/
+      - ASTERISK_VOICE_CALLER_ID=OTP Service <0000>
+      - ASTERISK_VOICE_TIMEOUT=30000
+      - ASTERISK_SOUNDS_DIR=/home/mt/Desktop/siymo-otp-service/assets
+      - ASTERISK_VOICE_AUDIO_CLEANUP_DELAY=120000
+    depends_on:
+      redis:
+        condition: service_started
+      otp-audio:
+        condition: service_started
+    volumes:
+      # Bind mounting local assets directory to the container
+      - /home/mt/Desktop/siymo-otp-service/assets:/home/mt/Desktop/siymo-otp-service/assets
+
+  otp-audio:
+    image: registry.inadullaev.com/siymo-otp-audio:latest
+    container_name: siymo-otp-audio
+    restart: unless-stopped
+    environment:
+      - PORT=3001
+
+  redis:
+    image: redis:7-alpine
+    container_name: siymo-otp-redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    # Optionally, you can add a healthcheck
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  redis_data:

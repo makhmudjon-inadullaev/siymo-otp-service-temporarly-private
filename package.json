@@ -12,7 +12,8 @@
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "test": "jest",
     "test:watch": "jest --watch",
-    "test:cov": "jest --coverage"
+    "test:cov": "jest --coverage",
+    "docker:publish": "docker buildx build --platform linux/amd64,linux/arm64 -t registry.inadullaev.com/siymo-otp-service:latest --push ."
   },
   "dependencies": {
     "@nestjs/axios": "^4.0.1",

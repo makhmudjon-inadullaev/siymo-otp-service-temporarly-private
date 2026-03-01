@@ -63,9 +63,12 @@ export class VoiceProvider {
     // Step 3 — Place the outbound call via AMI Originate
     const channel = `${this.voiceCfg.channelPrefix}${payload.phone}`;
 
+    // Provide the absolute path to Asterisk so it explicitly reads from the bind-mounted folder
+    const asteriskPlaybackPath = path.join(this.voiceCfg.soundsDir, soundName);
+
     await this.ami.originate(
       channel,
-      soundName,
+      asteriskPlaybackPath,
       this.voiceCfg.callerId,
       this.voiceCfg.originateTimeout,
     );
