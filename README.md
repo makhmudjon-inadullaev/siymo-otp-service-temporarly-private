@@ -23,6 +23,7 @@ A production-ready **NestJS** backend for secure OTP generation and verification
 - [Security Design](#security-design)
 - [Redis Schema](#redis-schema)
 - [Validation Rules](#validation-rules)
+- [Asterisk AMI](#asterisk-ami)
 - [Integrating Delivery Providers](#integrating-delivery-providers)
 - [Debug Mode](#debug-mode)
 - [Scripts](#scripts)
@@ -56,6 +57,7 @@ A production-ready **NestJS** backend for secure OTP generation and verification
 | API Docs | [@nestjs/swagger](https://docs.nestjs.com/openapi/introduction) |
 | Health Checks | [@nestjs/terminus](https://docs.nestjs.com/recipes/terminus) |
 | UUID | [uuid v9](https://github.com/uuidjs/uuid) |
+| Asterisk AMI | [asterisk-manager](https://github.com/mscdex/asterisk-manager) |
 
 ---
 
@@ -67,11 +69,16 @@ src/
 ├── app.module.ts                    # Root module
 │
 ├── infra/
-│   ├── config.ts                    # Env config (OTP_HMAC_SECRET, REDIS_URL, etc.)
+│   ├── config.ts                    # Env config (OTP_HMAC_SECRET, REDIS_URL, AMI, etc.)
 │   ├── redis.ts                     # ioredis provider (REDIS_CLIENT injection token)
 │   └── logger.ts                    # SafeLogger — redacts otp/otpHash fields
 │
 ├── modules/
+│   ├── ami/
+│   │   ├── ami.module.ts            # @Global() module — imported once in AppModule
+│   │   ├── ami.service.ts           # Single AMI connection; sendViaDongle, sendViaMessageSend, etc.
+│   │   └── asterisk-manager.d.ts   # TypeScript declarations for asterisk-manager
+│   │
 │   ├── otp/
 │   │   ├── dto/
 │   │   │   ├── initiate-voice.dto.ts   # Request shape + validation for voice
@@ -90,8 +97,8 @@ src/
 │       └── health.module.ts
 │
 └── providers/
-    ├── voice.provider.ts            # Voice delivery stub (wire your telephony SDK here)
-    └── sms.provider.ts              # SMS delivery stub (wire your SMS gateway here)
+    ├── voice.provider.ts            # Voice delivery — stub (wire AMI Originate here)
+    └── sms.provider.ts              # SMS delivery — builds message, delegates to AmiService
 ```
 
 ---
@@ -133,6 +140,20 @@ cp .env.example .env
 | `OTP_LANGUAGES` | No | `uz,ru,en` | Comma-separated list of accepted language codes |
 | `PORT` | No | `3000` | HTTP server port |
 | `NODE_ENV` | No | — | Set to `production` to suppress debug OTP logs |
+| **Asterisk AMI (SMS provider)** | | | |
+| `ASTERISK_HOST` | **Yes** | `127.0.0.1` | Hostname or IP of the Asterisk server |
+| `ASTERISK_AMI_PORT` | No | `5038` | Asterisk Manager Interface (AMI) port |
+| `ASTERISK_AMI_USER` | **Yes** | `admin` | AMI username (defined in `manager.conf`) |
+| `ASTERISK_AMI_PASSWORD` | **Yes** | — | AMI secret |
+| `ASTERISK_SMS_ACTION` | No | `dongle` | SMS delivery backend: `dongle` (chan_dongle) or `message_send` (PJSIP/SIP) |
+| `ASTERISK_DONGLE_DEVICE` | No | `dongle0` | chan_dongle device name (only used when `ASTERISK_SMS_ACTION=dongle`) |
+| **Voice provider** | | | |
+| `OTP_AUDIO_BASE_URL` | **Yes** | `http://localhost:3001` | Base URL of the OTP audio generator service (POST `/generate-otp-audio`) |
+| `ASTERISK_VOICE_CHANNEL_PREFIX` | No | `PJSIP/` | Channel prefix prepended to the E.164 number for AMI Originate (e.g. `SIP/`, `Local/`) |
+| `ASTERISK_VOICE_CALLER_ID` | No | `OTP Service <0000>` | Caller ID shown to the subscriber during the OTP call |
+| `ASTERISK_VOICE_TIMEOUT` | No | `30000` | Dial timeout in milliseconds before the call is abandoned |
+| `ASTERISK_SOUNDS_DIR` | No | `/var/lib/asterisk/sounds` | Absolute path to Asterisk's sounds directory — must be readable by the Asterisk process |
+| `ASTERISK_VOICE_AUDIO_CLEANUP_DELAY` | No | `120000` | Milliseconds after dispatch before the temporary WAV file is deleted |
 
 ### Running the App
 
@@ -435,34 +456,83 @@ Attempts are incremented with Redis `HINCRBY` on a Hash key. Unlike re-setting t
 
 ---
 
+## Asterisk AMI
+
+### Architecture
+
+`AmiModule` (`src/modules/ami/`) is declared `@Global()` and imported **once** in `AppModule`. This means:
+
+- A **single persistent TCP connection** is maintained for the whole process lifetime.
+- Both `SmsProvider` and `VoiceProvider` (and any future provider) inject `AmiService` — no provider manages its own connection.
+- `keepConnected()` handles automatic reconnection on socket drops.
+
+### SMS Delivery Backends
+
+Controlled by the `ASTERISK_SMS_ACTION` environment variable:
+
+| Value | AMI Action | When to use |
+|---|---|---|
+| `dongle` *(default)* | `DongleSendSMS` | USB GSM modem via [chan_dongle](https://github.com/wdoekes/asterisk-chan-dongle) |
+| `message_send` | `MessageSend` | PJSIP / SIP trunk that supports out-of-dialog `MESSAGE` |
+
+### Message Templates
+
+Per-language templates live in `src/providers/sms.provider.ts`. Default locales:
+
+| Language | Template |
+|---|---|
+| `uz` | `OTP kodingiz: {otp}. Uni hech kimga bermang.` |
+| `ru` | `Ваш OTP-код: {otp}. Никому не сообщайте.` |
+| `en` | `Your OTP code: {otp}. Never share this code.` |
+
+Add a new locale by extending the `SMS_TEMPLATES` map — no other changes required.
+
+### Adding More AMI Integrations
+
+Add helper methods to `AmiService` (e.g. `originateCall()` for voice, a new SMS gateway action, etc.) and call them from the relevant provider. The connection layer is never touched.
+
+### Asterisk `manager.conf` Minimum Config
+
+```ini
+[general]
+enabled = yes
+port = 5038
+bindaddr = 0.0.0.0
+
+[admin]                  ; matches ASTERISK_AMI_USER
+secret = your-secret     ; matches ASTERISK_AMI_PASSWORD
+read = system,call,originate,message
+write = system,call,originate,message
+```
+
+---
+
 ## Integrating Delivery Providers
 
-The delivery layer is intentionally decoupled. Implement your telephony/SMS SDK inside these two files:
+The delivery layer is intentionally decoupled from the core OTP logic.
 
-**`src/providers/voice.provider.ts`**
+**SMS — `src/providers/sms.provider.ts`** (implemented via Asterisk AMI)
+
+To add a new SMS backend:
+1. Add a helper method to `AmiService` (e.g. `sendViaHttpGateway()`).
+2. Add a new case to the `switch` in `SmsProvider.send()`.
+3. Expose the selection via a new `ASTERISK_SMS_ACTION` enum value in `config.ts`.
+
+**Voice — `src/providers/voice.provider.ts`** (stub — ready for implementation)
 
 ```ts
 async send(payload: VoiceDeliveryPayload): Promise<void> {
-  // payload.phone     — destination number
+  // payload.phone     — destination number (E.164)
   // payload.otp       — plain OTP (use here, do NOT log it)
-  // payload.languages — ordered language list
-  // payload.repeat    — whether to repeat the message
-  await yourTelephonyClient.call({ ... });
+  // payload.languages — ordered language preference list
+  // payload.repeat    — whether to repeat the spoken message
+
+  // Example using AmiService (already injectable):
+  // await this.ami.originateCall(payload.phone, payload.otp, payload.languages);
 }
 ```
 
-**`src/providers/sms.provider.ts`**
-
-```ts
-async send(payload: SmsDeliveryPayload): Promise<void> {
-  // payload.phone    — destination number
-  // payload.otp      — plain OTP (use here, do NOT log it)
-  // payload.language — language code
-  await yourSmsGateway.send({ ... });
-}
-```
-
-Both providers are already wired into `OtpModule` and injected into `OtpService`. Delivery is **fire-and-forget** — errors are logged but do not affect the HTTP response.
+Both providers are wired into `OtpModule` and injected into `OtpService`. Delivery is **fire-and-forget** — errors are logged but do not affect the HTTP response.
 
 ---
 
